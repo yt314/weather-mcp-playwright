@@ -1,9 +1,37 @@
-# Weather MCP (USA + Israel)
+# Weather MCP (USA + Israel, with browser-driven Israel tools)
 
-An MCP host + client + two MCP servers exposing weather tools:
+An MCP host + client + two MCP servers exposing weather tools to an LLM (Gemini).
 
-- `weather_USA.py` - `get_forecast_in_USA(lat, lon)`, `get_alerts_in_USA(state)` via the NWS API (https://api.weather.gov).
-- `weather_Israel.py` - `get_forecast_in_Israel(city)`, `get_alerts_in_Israel(city)`, `get_clothing_advice_in_Israel(city)`. Scrapes https://www.weather2day.co.il with Playwright, since the official IMS API (https://ims.gov.il/he/ObservationDataAPI) only exposes raw station observations (not a forecast) and requires a personal token from ims@ims.gov.il.
+## Purpose
+
+`weather_USA.py` answers US weather questions the "conventional" way, via a REST API
+(the NWS forecast API). `weather_Israel.py` answers Israeli weather questions in a very
+different, unconventional way: instead of calling an API, it drives a real Chromium
+browser with Playwright against https://www.weather2day.co.il - typing a city into the
+site's search box, clicking the matching suggestion, and reading the resulting page like
+a person would. (The official IMS API, https://ims.gov.il/he/ObservationDataAPI, only
+exposes raw station observations rather than a forecast, and requires a personal token
+requested by email - so it isn't used here.)
+
+The project has two ways of getting an Israeli forecast, both exposed as MCP tools:
+
+**One-shot scraping** (a single tool call opens a headless browser, pulls the chart data
+via JS, and closes it):
+- `get_forecast_in_Israel(city)` - multi-day min/max/rain forecast.
+- `get_alerts_in_Israel(city)` - simple heuristic alerts (heavy rain / heat / cold) derived from the forecast.
+- `get_clothing_advice_in_Israel(city)` - "what to wear today" advice.
+
+**Step-by-step browser automation** (mirrors the manual flow a person follows on the
+site, one MCP tool per step, sharing one *visible* browser window across calls so you can
+watch it happen):
+- `open_weather_forecast_israel()` - opens Chromium and navigates to the forecast search page.
+- `enter_weather_forecast_city_israel(city)` - types the city name into the search box.
+- `select_weather_forecast_city_israel()` - clicks the first autocomplete suggestion, loading that city's forecast page.
+- `get_weather_forecast_page_content_israel()` - reads and cleans the now-loaded page's text (current conditions, hourly forecast, city climate notes) so the LLM answers directly from the page's own words instead of pre-parsed fields (a small RAG step).
+
+`weather_USA.py` exposes the API-based equivalents:
+- `get_forecast_in_USA(lat, lon)`
+- `get_alerts_in_USA(state)`
 
 ## Setup
 
@@ -48,7 +76,14 @@ GEMINI_API_KEY=your_gemini_api_key
 uv run python host.py
 ```
 
-This starts both MCP servers as subprocesses and lets Gemini (`gemini-2.5-flash`) call their tools, e.g. "What's the forecast for Chicago?" or "מה ללבוש היום בחיפה?".
+This starts both MCP servers as subprocesses and lets Gemini (`gemini-2.5-flash`) call their tools.
+
+### Example questions to try
+
+- "What's the forecast for Chicago?" / "Are there any weather alerts in CA?" - routed to `weather_USA`.
+- "מה ללבוש היום בחיפה?" - routed to the one-shot `get_clothing_advice_in_Israel`.
+- "מה מזג האוויר עכשיו בתל אביב?" or "פתחי דפדפן ותבדקי לי את התחזית בירושלים" - the model chains `open_weather_forecast_israel` → `enter_weather_forecast_city_israel` → `select_weather_forecast_city_israel` → `get_weather_forecast_page_content_israel`, and a real Chromium window will visibly pop up, type the city, and click through - answer comes from the page text it just read.
+- City names work best in Hebrew (e.g. `חיפה`, `תל אביב`, `ירושלים`) since the site's autocomplete is Hebrew; if you ask in English the model will typically retry with the Hebrew name after getting no suggestions.
 
 Note: the Gemini free tier is rate-limited (both per-minute and per-day; the daily quota can be as low as 20 requests/day on `gemini-2.5-flash` for some accounts). If a query fails with `RESOURCE_EXHAUSTED`:
 - If the error mentions `GenerateRequestsPerMinute...`, wait ~60 seconds and retry.

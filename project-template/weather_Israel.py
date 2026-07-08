@@ -1,11 +1,39 @@
+from contextlib import asynccontextmanager
 from typing import Any, Optional
 
 from mcp.server.fastmcp import FastMCP
-from playwright.async_api import async_playwright
-
-mcp = FastMCP("weather-Israel")
+from playwright.async_api import async_playwright, Browser, Page, Playwright
 
 FORECAST_BASE_URL = "https://www.weather2day.co.il"
+
+# Persistent, visible browser session shared by the open/enter/select tools below,
+# so the LLM can drive it across multiple tool calls the way a person would drive
+# a browser by hand - one call opens it, later calls keep reusing the same tab.
+_playwright: Optional[Playwright] = None
+_browser: Optional[Browser] = None
+_page: Optional[Page] = None
+
+
+async def _close_browser_session() -> None:
+    global _playwright, _browser, _page
+    if _browser is not None:
+        await _browser.close()
+        _browser = None
+        _page = None
+    if _playwright is not None:
+        await _playwright.stop()
+        _playwright = None
+
+
+@asynccontextmanager
+async def _lifespan(_server: FastMCP):
+    try:
+        yield {}
+    finally:
+        await _close_browser_session()
+
+
+mcp = FastMCP("weather-Israel", lifespan=_lifespan)
 
 # Maps common city names/aliases to the site's URL slug.
 CITY_SLUGS: dict[str, str] = {
@@ -236,6 +264,109 @@ async def get_clothing_advice_in_Israel(city: str) -> str:
         advice += " Bring an umbrella or raincoat, rain is expected."
 
     return f"{city} today ({today['day']}, {today['condition'] or 'N/A'}): {advice}"
+
+
+# --- Step-by-step browser tools -------------------------------------------------
+# These mirror the manual flow a person follows on weather2day.co.il/forecast:
+# open the page, type a city into the search box, click the first suggestion.
+# Unlike the scraping helpers above (which open and close their own headless
+# browser per call), these tools share one visible browser/page across calls so
+# the automation is visible on screen and the LLM can drive it step by step.
+
+SEARCH_INPUT_SELECTOR = "#city_search_forecast"
+AUTOCOMPLETE_ITEM_SELECTOR = "#city_search_forecastautocomplete-list > div"
+PAGE_CONTENT_SELECTOR = "#page-forecast"
+
+
+@mcp.tool()
+async def open_weather_forecast_israel() -> str:
+    """Open a browser window and navigate to the Israeli weather forecast site.
+
+    Launches a visible Chromium browser (or reuses one already open) and loads
+    the city-search page at weather2day.co.il/forecast. Call this first, then
+    enter_weather_forecast_city_israel, then select_weather_forecast_city_israel.
+    """
+    global _playwright, _browser, _page
+
+    if _playwright is None:
+        _playwright = await async_playwright().start()
+    if _browser is None or not _browser.is_connected():
+        _browser = await _playwright.chromium.launch(headless=False, channel="chromium")
+        _page = await _browser.new_page(ignore_https_errors=True)
+
+    await _page.goto(f"{FORECAST_BASE_URL}/forecast", wait_until="networkidle", timeout=30000)
+    return "Opened the weather forecast search page. Ready to enter a city name."
+
+
+@mcp.tool()
+async def enter_weather_forecast_city_israel(city: str) -> str:
+    """Type a city name into the forecast page's search box.
+
+    Args:
+        city: City name to search for, in Hebrew or English (e.g. 'חיפה' or 'Haifa').
+    """
+    if _page is None:
+        return "The browser isn't open yet. Call open_weather_forecast_israel first."
+
+    search_box = _page.locator(SEARCH_INPUT_SELECTOR)
+    await search_box.click()
+    await search_box.fill("")
+    await search_box.type(city, delay=80)
+
+    try:
+        await _page.wait_for_selector(AUTOCOMPLETE_ITEM_SELECTOR, timeout=10000)
+    except Exception:
+        return f"Typed '{city}' but no matching city suggestions appeared."
+
+    return f"Typed '{city}' into the search box; city suggestions are now showing."
+
+
+@mcp.tool()
+async def select_weather_forecast_city_israel() -> str:
+    """Click the first suggested city in the search dropdown to open its forecast page."""
+    if _page is None:
+        return "The browser isn't open yet. Call open_weather_forecast_israel first."
+
+    suggestions = _page.locator(AUTOCOMPLETE_ITEM_SELECTOR)
+    if await suggestions.count() == 0:
+        return "No city suggestions are showing. Call enter_weather_forecast_city_israel first."
+
+    first_suggestion_text = (await suggestions.first.inner_text()).strip()
+    async with _page.expect_navigation(wait_until="networkidle", timeout=30000):
+        await suggestions.first.click()
+
+    return f"Selected '{first_suggestion_text}'. Its forecast page is now open at {_page.url}."
+
+
+@mcp.tool()
+async def get_weather_forecast_page_content_israel() -> str:
+    """Read the text content of the currently open forecast page.
+
+    Call this after open_weather_forecast_israel, enter_weather_forecast_city_israel
+    and select_weather_forecast_city_israel have loaded a city's forecast page, so
+    the model can answer the user's question directly from the page's own text
+    (current conditions, hourly forecast, and climate info) instead of relying on
+    pre-parsed fields.
+    """
+    if _page is None:
+        return "The browser isn't open yet. Call open_weather_forecast_israel, enter a city, then select it."
+
+    content_locator = _page.locator(PAGE_CONTENT_SELECTOR)
+    if await content_locator.count() == 0:
+        content_locator = _page.locator("body")
+
+    text = await content_locator.inner_text()
+    lines = [line.strip() for line in text.splitlines()]
+    lines = [line for line in lines if line]
+    cleaned = "\n".join(lines)
+
+    # Drop the cookie-banner/nav boilerplate that precedes the actual page content.
+    breadcrumb_marker = "עמוד הבית"
+    marker_index = cleaned.find(breadcrumb_marker)
+    if marker_index != -1:
+        cleaned = cleaned[marker_index:]
+
+    return cleaned[:8000]
 
 
 def main():
