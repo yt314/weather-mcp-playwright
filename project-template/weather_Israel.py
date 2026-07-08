@@ -291,10 +291,18 @@ async def open_weather_forecast_israel() -> str:
     if _playwright is None:
         _playwright = await async_playwright().start()
     if _browser is None or not _browser.is_connected():
-        _browser = await _playwright.chromium.launch(headless=False, channel="chromium")
-        _page = await _browser.new_page(ignore_https_errors=True)
+        _browser = await _playwright.chromium.launch(
+            headless=False, channel="chrome", args=["--start-maximized"]
+        )
+        _page = await _browser.new_page(ignore_https_errors=True, no_viewport=True)
 
     await _page.goto(f"{FORECAST_BASE_URL}/forecast", wait_until="networkidle", timeout=30000)
+
+    try:
+        await _page.locator("#cookie-accept").click(timeout=3000)
+    except Exception:
+        pass
+
     return "Opened the weather forecast search page. Ready to enter a city name."
 
 
