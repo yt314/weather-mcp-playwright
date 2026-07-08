@@ -23,8 +23,10 @@ class MCPClient:
         ``command``/``args`` to run an arbitrary stdio server (e.g. an npx package).
         """
         if server_script_path:
-            self.command = "python"
-            self.args = [server_script_path]
+            # On Windows prefer the `py` launcher with unbuffered output so stdio
+            # communication works reliably when spawned from another Python process.
+            self.command = "py"
+            self.args = ["-u", server_script_path]
             default_name = Path(server_script_path).stem
         elif command:
             self.command = command
@@ -41,18 +43,29 @@ class MCPClient:
     async def connect_to_server(self):
         """Connect to the configured MCP server over stdio."""
         # Resolve the executable (e.g. npx -> npx.cmd on Windows).
-        command = shutil.which(self.command) or self.command
+        # Prefer the configured command, fall back to the Windows `py` launcher
+        # if `python` is not on PATH so local environments using the launcher work.
+        command = shutil.which(self.command) or shutil.which("py") or self.command
         server_params = StdioServerParameters(
             command=command, args=self.args, env=self.env
         )
 
-        stdio_transport = await self.exit_stack.enter_async_context(
-            stdio_client(server_params)
-        )
-        self.stdio, self.write = stdio_transport
-        self.session = await self.exit_stack.enter_async_context(
-            ClientSession(self.stdio, self.write)
-        )
+        try:
+            stdio_transport = await self.exit_stack.enter_async_context(
+                stdio_client(server_params)
+            )
+        except Exception as e:
+            print(f"Failed to start stdio client for {self.client_name}: {e}")
+            raise
+
+        try:
+            self.stdio, self.write = stdio_transport
+            self.session = await self.exit_stack.enter_async_context(
+                ClientSession(self.stdio, self.write)
+            )
+        except Exception as e:
+            print(f"Failed to initialize ClientSession for {self.client_name}: {e}")
+            raise
 
         await self.session.initialize()
 

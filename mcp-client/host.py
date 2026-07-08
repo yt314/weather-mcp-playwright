@@ -1,4 +1,6 @@
 import asyncio
+import os
+import traceback
 from contextlib import AsyncExitStack
 from typing import Any
 
@@ -26,10 +28,15 @@ class ChatHost:
         self.tool_clients: dict[str, tuple[MCPClient, str]] = {}
         self.clients_connected = False
         self.exit_stack = AsyncExitStack()
-        # self.anthropic = Anthropic()
-        # For Netfree
-        transport = httpx.HTTPTransport(verify=False)
-        self.anthropic = Anthropic(http_client=httpx.Client(transport=transport))
+        # Instantiate Anthropic only if an API key is provided; otherwise
+        # leave as None so we can fall back to a simple direct-tool routing.
+        anthropic_key = os.getenv("ANTHROPIC_API_KEY")
+        if anthropic_key:
+            # For Netfree environments disable TLS verification on the transport
+            transport = httpx.HTTPTransport(verify=False)
+            self.anthropic = Anthropic(api_key=anthropic_key, http_client=httpx.Client(transport=transport))
+        else:
+            self.anthropic = None
 
     async def connect_mcp_clients(self):
         """Connect all configured MCP clients once."""
@@ -85,6 +92,30 @@ class ChatHost:
         """Process a query using Claude and available tools"""
         messages = [{"role": "user", "content": query}]
         available_tools = await self.get_available_tools()
+
+        # If Anthropic is not configured, fall back to a simple deterministic
+        # routing: call a local `query_weather` tool if available.
+        if self.anthropic is None:
+            query_tool_key = None
+            for key in self.tool_clients.keys():
+                if key.endswith("query_weather") or "query_weather" in key:
+                    query_tool_key = key
+                    break
+
+            if query_tool_key:
+                client, original_tool_name = self.tool_clients[query_tool_key]
+                if client.session is None:
+                    raise RuntimeError(f"MCP client {client.client_name} is not connected")
+
+                result = await client.session.call_tool(original_tool_name, {"query": query})
+                result_text = "\n".join(block.text for block in result.content if hasattr(block, "text"))
+                return result_text or "(no result)"
+
+            return (
+                "No Anthropic API key configured and no 'query_weather' tool found. "
+                "Set ANTHROPIC_API_KEY or add a query_weather tool to the MCP server."
+            )
+
         final_text = []
 
         while True:
@@ -92,7 +123,7 @@ class ChatHost:
                 model="claude-haiku-4-5",
                 max_tokens=1000,
                 messages=messages,
-                tools=available_tools
+                tools=available_tools,
             )
 
             assistant_message_content = []
@@ -121,8 +152,6 @@ class ChatHost:
                     raise RuntimeError(f"MCP client {client.client_name} is not connected")
 
                 result = await client.session.call_tool(original_tool_name, tool_args)
-                print(result.content)
-                
                 final_text.append(f"[Calling tool {tool_name} with args {tool_args}]")
                 tool_results.append(
                     {
@@ -134,16 +163,13 @@ class ChatHost:
 
             messages.append({
                 "role": "assistant",
-                "content": assistant_message_content
+                "content": assistant_message_content,
             })
 
             if not saw_tool_use:
                 break
 
-            messages.append({
-                "role": "user",
-                "content": tool_results
-            })
+            messages.append({"role": "user", "content": tool_results})
 
         return "\n".join(final_text)
     
@@ -163,7 +189,8 @@ class ChatHost:
                 print("\n" + response)
                 
             except Exception as e:
-                print(f"\nchat_loop Error: {str(e)}")
+                print("\nchat_loop Error:")
+                traceback.print_exc()
                 
     async def cleanup(self):
         """Clean up resources"""

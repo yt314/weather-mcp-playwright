@@ -12,6 +12,14 @@ uv sync
 uv run playwright install chromium
 ```
 
+If `uv sync` fails with `invalid peer certificate: UnknownIssuer` while downloading a Python build (also a NetFree issue - see below), you likely already have a newer Python installed. Check with `uv python list`, then pin to whichever version shows a local path (not `<download available>`), e.g.:
+
+```powershell
+uv sync --python 3.14
+uv run --python 3.14 playwright install chromium
+uv run --python 3.14 python host.py
+```
+
 If `playwright install` fails with a certificate error such as `self-signed certificate in certificate chain` (common on networks that use a filtering proxy like NetFree, which installs its own root CA), export the proxy's root CA and point Node at it for the install step only:
 
 ```powershell
@@ -28,7 +36,11 @@ uv run playwright install chromium
 
 If only the `ffmpeg` component fails to download (chromium itself succeeds), it's safe to ignore - `weather_Israel.py` launches with `channel="chromium"`, which uses the full Chromium build directly and doesn't need `ffmpeg` or the separate headless-shell binary.
 
-Set your Anthropic key in `.env` (copy `.env.example`).
+Get a free Gemini API key at https://aistudio.google.com/apikey and put it in `.env` (copy `.env.example`):
+
+```
+GEMINI_API_KEY=your_gemini_api_key
+```
 
 ## Run the terminal chat host
 
@@ -36,7 +48,15 @@ Set your Anthropic key in `.env` (copy `.env.example`).
 uv run python host.py
 ```
 
-This starts both MCP servers as subprocesses and lets Claude call their tools, e.g. "What's the forecast for Chicago?" or "מה ללבוש היום בחיפה?".
+This starts both MCP servers as subprocesses and lets Gemini (`gemini-2.5-flash`) call their tools, e.g. "What's the forecast for Chicago?" or "מה ללבוש היום בחיפה?".
+
+Note: the Gemini free tier is rate-limited (both per-minute and per-day; the daily quota can be as low as 20 requests/day on `gemini-2.5-flash` for some accounts). If a query fails with `RESOURCE_EXHAUSTED`:
+- If the error mentions `GenerateRequestsPerMinute...`, wait ~60 seconds and retry.
+- If it mentions `GenerateRequestsPerDay...`, that model is done for the day (quota resets at midnight Pacific time). Switch models instead of waiting, by adding to `.env`:
+  ```
+  GEMINI_MODEL=gemini-2.5-flash-lite
+  ```
+  (or `gemini-2.0-flash`) - these have a separate quota bucket from `gemini-2.5-flash`.
 
 ## Connect from the ChatBox desktop app
 

@@ -93,10 +93,13 @@ async def get_forecast(latitude: float, longitude: float) -> str:
     return "\n---\n".join(forecasts)
 
 def main():
-    print('Weather MCP Server is running')
     mcp.run(transport="stdio")
-    
+
+
 if __name__ == "__main__":
+    # Print startup message to stderr so we don't pollute stdout (JSON-RPC).
+    import sys
+    print('Weather MCP Server is running', file=sys.stderr)
     main()
 
 
@@ -227,3 +230,29 @@ async def get_alerts_israel(city: str) -> str:
                 return f"Failed to fetch IMS alerts: {e}. Provide a valid IMS_ALERTS_URL env var to enable." 
 
     return "No official alerts available via this MCP server. To enable IMS alerts, set the `IMS_ALERTS_URL` environment variable (see README)."
+
+
+@mcp.tool()
+async def query_weather(query: str) -> str:
+    """Simple query entrypoint: route natural-language queries to the Israeli
+    forecast tool when a supported city is mentioned; otherwise return guidance.
+    """
+    key = query.strip().lower()
+    # check for known city substrings
+    for city_key in CITY_COORDS.keys():
+        if city_key in key:
+            return await get_forecast_israel(city_key)
+
+    # Try simple coordinate parse: "lat, lon"
+    parts = [p.strip() for p in query.replace(';', ',').split(',')]
+    if len(parts) >= 2:
+        try:
+            lat = float(parts[-2])
+            lon = float(parts[-1])
+            return await get_forecast(lat, lon)
+        except Exception:
+            pass
+
+    return (
+        "I don't understand the location. Try 'Jerusalem', 'Tel Aviv', or provide coordinates like '32.07, 35.21'."
+    )
