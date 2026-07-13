@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from typing import Any, Optional
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP, Image
 from playwright.async_api import async_playwright, Browser, Page, Playwright
 
 FORECAST_BASE_URL = "https://www.weather2day.co.il"
@@ -277,6 +277,44 @@ SEARCH_INPUT_SELECTOR = "#city_search_forecast"
 AUTOCOMPLETE_ITEM_SELECTOR = "#city_search_forecastautocomplete-list > div"
 PAGE_CONTENT_SELECTOR = "#page-forecast"
 
+# The site's autocomplete only matches Hebrew city names, so English input is
+# translated first. Same city list as CITY_SLUGS above, in Hebrew.
+ENGLISH_TO_HEBREW_CITY: dict[str, str] = {
+    "tel aviv": "תל אביב", "tel-aviv": "תל אביב", "telaviv": "תל אביב",
+    "jerusalem": "ירושלים",
+    "haifa": "חיפה",
+    "beer sheva": "באר שבע", "beersheva": "באר שבע", "beer-sheva": "באר שבע",
+    "eilat": "אילת",
+    "ashdod": "אשדוד",
+    "netanya": "נתניה",
+    "rishon lezion": "ראשון לציון", "rishon-lezion": "ראשון לציון", "rishon letzion": "ראשון לציון",
+    "bnei brak": "בני ברק", "bnei-brak": "בני ברק",
+    "ramat gan": "רמת גן", "ramat-gan": "רמת גן",
+    "holon": "חולון",
+    "herzliya": "הרצליה",
+    "raanana": "רעננה", "ra'anana": "רעננה",
+    "rehovot": "רחובות",
+    "nazareth": "נצרת",
+    "tiberias": "טבריה",
+    "mitzpe ramon": "מצפה רמון", "mitzpe-ramon": "מצפה רמון",
+    "petah tikva": "פתח תקווה", "petah-tikva": "פתח תקווה", "petach tikva": "פתח תקווה",
+    "ashkelon": "אשקלון", "ashqelon": "אשקלון",
+    "kiryat shmona": "קרית שמונה", "kiryat-shmona": "קרית שמונה",
+    "afula": "עפולה",
+    "dimona": "דימונה",
+    "arad": "ערד",
+    "karmiel": "כרמיאל",
+    "nahariya": "נהריה",
+    "kfar saba": "כפר סבא", "kfar-saba": "כפר סבא",
+    "modiin": "מודיעין", "modi'in": "מודיעין",
+    "lod": "לוד",
+    "ramla": "רמלה",
+}
+
+
+def _to_hebrew_city(city: str) -> str:
+    return ENGLISH_TO_HEBREW_CITY.get(city.strip().lower(), city)
+
 
 @mcp.tool()
 async def open_weather_forecast_israel() -> str:
@@ -312,21 +350,25 @@ async def enter_weather_forecast_city_israel(city: str) -> str:
 
     Args:
         city: City name to search for, in Hebrew or English (e.g. 'חיפה' or 'Haifa').
+            English names are translated to Hebrew automatically, since the site's
+            autocomplete only matches Hebrew.
     """
     if _page is None:
         return "The browser isn't open yet. Call open_weather_forecast_israel first."
 
+    hebrew_city = _to_hebrew_city(city)
+
     search_box = _page.locator(SEARCH_INPUT_SELECTOR)
     await search_box.click()
     await search_box.fill("")
-    await search_box.type(city, delay=80)
+    await search_box.type(hebrew_city, delay=80)
 
     try:
         await _page.wait_for_selector(AUTOCOMPLETE_ITEM_SELECTOR, timeout=10000)
     except Exception:
-        return f"Typed '{city}' but no matching city suggestions appeared."
+        return f"Typed '{hebrew_city}' but no matching city suggestions appeared."
 
-    return f"Typed '{city}' into the search box; city suggestions are now showing."
+    return f"Typed '{hebrew_city}' into the search box; city suggestions are now showing."
 
 
 @mcp.tool()
@@ -375,6 +417,38 @@ async def get_weather_forecast_page_content_israel() -> str:
         cleaned = cleaned[marker_index:]
 
     return cleaned[:8000]
+
+
+@mcp.tool()
+async def screenshot_weather_forecast_israel() -> Image:
+    """Take a screenshot of the currently open forecast page.
+
+    Lets the model actually see the page (layout, icons, charts) rather than only
+    its extracted text. Call this after a city's forecast page is loaded (open ->
+    enter -> select).
+    """
+    if _page is None:
+        raise RuntimeError(
+            "The browser isn't open yet. Call open_weather_forecast_israel, enter a city, then select it."
+        )
+
+    await _page.evaluate("window.scrollTo(0, 0)")
+    png_bytes = await _page.screenshot(type="png")
+    return Image(data=png_bytes, format="png")
+
+
+@mcp.tool()
+async def close_weather_forecast_israel() -> str:
+    """Close the browser window opened by open_weather_forecast_israel.
+
+    Useful once the model is done answering, so browser windows/tabs don't pile up
+    across a long conversation with several cities.
+    """
+    if _browser is None:
+        return "No browser is currently open."
+
+    await _close_browser_session()
+    return "Closed the browser window."
 
 
 def main():

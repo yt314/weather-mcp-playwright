@@ -24,10 +24,12 @@ via JS, and closes it):
 **Step-by-step browser automation** (mirrors the manual flow a person follows on the
 site, one MCP tool per step, sharing one *visible* browser window across calls so you can
 watch it happen):
-- `open_weather_forecast_israel()` - opens Chromium and navigates to the forecast search page.
-- `enter_weather_forecast_city_israel(city)` - types the city name into the search box.
+- `open_weather_forecast_israel()` - opens a real Chrome window (maximized, cookie banner auto-dismissed) and navigates to the forecast search page.
+- `enter_weather_forecast_city_israel(city)` - types the city name into the search box. English names (e.g. `Haifa`) are translated to Hebrew automatically, since the site's own autocomplete only matches Hebrew.
 - `select_weather_forecast_city_israel()` - clicks the first autocomplete suggestion, loading that city's forecast page.
 - `get_weather_forecast_page_content_israel()` - reads and cleans the now-loaded page's text (current conditions, hourly forecast, city climate notes) so the LLM answers directly from the page's own words instead of pre-parsed fields (a small RAG step).
+- `screenshot_weather_forecast_israel()` - takes a screenshot of the loaded page and returns it as an MCP image, so the model can actually *see* the page (Gemini receives it as a real image part, not just text).
+- `close_weather_forecast_israel()` - closes the browser window once the model is done with it.
 
 `weather_USA.py` exposes the API-based equivalents:
 - `get_forecast_in_USA(lat, lon)`
@@ -82,8 +84,9 @@ This starts both MCP servers as subprocesses and lets Gemini (`gemini-2.5-flash`
 
 - "What's the forecast for Chicago?" / "Are there any weather alerts in CA?" - routed to `weather_USA`.
 - "מה ללבוש היום בחיפה?" - routed to the one-shot `get_clothing_advice_in_Israel`.
-- "מה מזג האוויר עכשיו בתל אביב?" or "פתחי דפדפן ותבדקי לי את התחזית בירושלים" - the model chains `open_weather_forecast_israel` → `enter_weather_forecast_city_israel` → `select_weather_forecast_city_israel` → `get_weather_forecast_page_content_israel`, and a real Chromium window will visibly pop up, type the city, and click through - answer comes from the page text it just read.
-- City names work best in Hebrew (e.g. `חיפה`, `תל אביב`, `ירושלים`) since the site's autocomplete is Hebrew; if you ask in English the model will typically retry with the Hebrew name after getting no suggestions.
+- "מה מזג האוויר עכשיו בתל אביב?" or "open a browser and check the forecast for Jerusalem" - the model chains `open_weather_forecast_israel` → `enter_weather_forecast_city_israel` → `select_weather_forecast_city_israel` → `get_weather_forecast_page_content_israel`, and a real Chrome window will visibly pop up (maximized, no cookie banner), type the city, and click through - answer comes from the page text it just read. English city names are translated to Hebrew automatically before typing.
+- "תפתחי דפדפן, תזיני חיפה, תבחרי מהרשימה, ותצלמי מסך - מה את רואה?" - additionally calls `screenshot_weather_forecast_israel`, so Gemini answers from an actual image of the page, not just its text.
+- Ask it to close the browser when done ("תסגרי את הדפדפן") to invoke `close_weather_forecast_israel` instead of leaving the window open for the rest of the conversation.
 
 Note: the Gemini free tier is rate-limited (both per-minute and per-day; the daily quota can be as low as 20 requests/day on `gemini-2.5-flash` for some accounts). If a query fails with `RESOURCE_EXHAUSTED`:
 - If the error mentions `GenerateRequestsPerMinute...`, wait ~60 seconds and retry.

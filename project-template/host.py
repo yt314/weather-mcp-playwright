@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import os
 from contextlib import AsyncExitStack
 from typing import Any
@@ -148,13 +149,25 @@ class ChatHost:
                 result_text = "\n".join(
                     block.text for block in result.content if hasattr(block, "text")
                 )
+                image_parts = [
+                    types.Part.from_bytes(
+                        data=base64.b64decode(block.data), mime_type=block.mimeType
+                    )
+                    for block in result.content
+                    if getattr(block, "type", None) == "image"
+                ]
+
                 final_text.append(f"[Calling tool {tool_name} with args {tool_args}]")
                 function_responses.append(
                     types.Part.from_function_response(
                         name=tool_name,
-                        response={"result": result_text},
+                        response={"result": result_text or "(see attached image)"},
                     )
                 )
+                # Images can't go inside a function_response's JSON payload, so they're
+                # attached as extra parts in the same turn - Gemini sees them alongside
+                # the tool result that produced them.
+                function_responses.extend(image_parts)
 
             if not saw_function_call:
                 break
